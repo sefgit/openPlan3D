@@ -739,12 +739,12 @@ export function removeColumn(id: string) {
 }
 
 // Interior camera functions
-export function addCamera(position: Point, lookAt: Point, fov: number, height: number, xray = false, name?: string): string {
+export function addCamera(position: Point, lookAt: Point, pitch: number, fov: number, height: number, xray = false, name?: string): string {
   const id = uid();
   mutate((f) => {
     if (!f.cameras) f.cameras = [];
     const cameraName = name ?? `Camera ${f.cameras.length + 1}`;
-    f.cameras.push({ id, name: cameraName, position, lookAt, fov, height, xray });
+    f.cameras.push({ id, name: cameraName, position, lookAt, pitch, fov, height, xray });
   }, 'Added interior camera');
   return id;
 }
@@ -755,6 +755,26 @@ export function updateCamera(id: string, updates: Partial<InteriorCamera>) {
     const c = f.cameras.find((c) => c.id === id);
     if (c) Object.assign(c, updates);
   }, undefined, coalesceKeyFor('camera', id, updates));
+}
+
+/** Drag a placed camera, same live-update shape as moveColumn (no undo entry per frame; the
+ *  gesture's own undo group records the final position once it closes). lookAt moves with
+ *  position, by the same delta, so dragging the camera keeps it facing the same direction at
+ *  the same distance instead of leaving it aimed at the old absolute point. */
+export function moveCamera(id: string, position: Point) {
+  if (refusedInLook()) return;
+  const p = get(currentProject);
+  if (!p) return;
+  const floor = p.floors.find((f) => f.id === p.activeFloorId);
+  if (!floor || !floor.cameras) return;
+  const c = floor.cameras.find((c) => c.id === id);
+  if (c && !samePoint(c.position, position)) {
+    const dx = position.x - c.position.x, dy = position.y - c.position.y;
+    c.position = position;
+    c.lookAt = { x: c.lookAt.x + dx, y: c.lookAt.y + dy };
+    p.updatedAt = new Date();
+    currentProject.set({ ...p });
+  }
 }
 
 export function removeCamera(id: string) {

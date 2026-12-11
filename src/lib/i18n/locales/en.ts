@@ -1014,6 +1014,8 @@ export const en = {
   "stairProperties.flipU": "Mirrors the stair so the return flight is on the other side.",
   "stairProperties.flipSpiral": "Mirrors the stair so it winds the other way.",
   "columnProperties.heading": "Column Properties",
+  "cameraProperties.heading": "Camera Properties",
+  "cameraProperties.name": "Name",
   "columnProperties.shape": "Shape",
   "columnProperties.round": "Round",
   "columnProperties.square": "Square",

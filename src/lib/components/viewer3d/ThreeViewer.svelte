@@ -12,7 +12,7 @@
   import OpenAIModelPicker from '$lib/components/ai/OpenAIModelPicker.svelte';
   import { activeFloor, currentProject, selectedElementId } from '$lib/stores/project';
   import { triggerTip } from '$lib/stores/onboarding.svelte';
-  import type { Floor, Window as Win, Stair, Point } from '$lib/models/types';
+  import type { Floor, Window as Win, Stair, Point, InteriorCamera } from '$lib/models/types';
   import { wallColors, type WallColor } from '$lib/utils/materials';
   import { projectSettings } from '$lib/stores/settings';
   import * as THREE from 'three';
@@ -21,7 +21,7 @@
   import { AI_MODELS, LIGHTING_OPTIONS, MOOD_OPTIONS, STYLE_OPTIONS, buildAIPrompt, runGeminiRender } from '$lib/utils/viewer3d/aiRender';
   import { buildDoors, buildWindows } from '$lib/utils/viewer3d/sceneOpenings';
   import { buildRoomSurfaces } from '$lib/utils/viewer3d/sceneRooms';
-  import { addFloorLabel, buildColumns, buildFloorIntoGroup, buildStairwellBelow } from '$lib/utils/viewer3d/sceneFloors';
+  import { addFloorLabel, buildColumns, buildSavedCameras, cameraFromSaved, buildFloorIntoGroup, buildStairwellBelow } from '$lib/utils/viewer3d/sceneFloors';
   import { assembleFloorStack, stackedFloorOccludes, type StackedFloorsStyle } from '$lib/utils/floorStack';
   import { setFloorCameraPose } from '$lib/utils/floorCamera';
   import { orbitMouseButtons } from '$lib/utils/orbitMouseButtons';
@@ -45,7 +45,7 @@
   import { gpuName, rememberShadowsLost, shadowsSupported } from '$lib/utils/viewerShadows';
   import { createFurnitureModelWithGLB, createPlacedFurnitureModel } from '$lib/utils/furnitureModelLoader';
   import { placedFurnitureY } from '$lib/utils/furnitureElevation';
-  import { addFurniture } from '$lib/stores/project';
+  import { addFurniture, addCamera, updateCamera, removeCamera } from '$lib/stores/project';
   import { walkthroughStart } from '$lib/utils/viewer3d/walkthroughStart';
   import { DEPTH_ORDER, depthOffset, furnitureDepthOffsets } from '$lib/utils/depthOrder';
   import { setTextureLoadCallback } from '$lib/utils/textureGenerator';
@@ -164,6 +164,16 @@
   let cameraPreviewDirty = $state(false);
   let cameraXrayWalls = $state(false);
   let previewDragStart: { x: number; y: number; yaw: number; pitch: number } | null = null;
+
+  // Saved interior cameras: the list panel and the independent "view from camera" window
+  let cameraListOpen = $state(false);
+  let viewedCameraId = $state<string | null>(null);
+  let viewedCameraDirty = $state(false);
+  let viewedCameraCanvas = $state<HTMLCanvasElement | null>(null);
+  let viewedCameraRenderer: THREE.WebGLRenderer | null = null;
+  let viewedCameraObj: THREE.PerspectiveCamera | null = null;
+  let viewedCameraAnimId: number | undefined;
+  const savedCameraMarkers = new Map<string, THREE.Group>();
   let aiRenderOpen = $state(false);
   let aiRendering = $state(false);
   let aiRenderResult = $state<string | null>(null);
@@ -311,6 +321,24 @@
     interiorCamera.updateProjectionMatrix();
   }
 
+  /** Snapshot the camera placement tool's current pose into the floor's saved cameras, so it
+   *  can be viewed later from the camera list without re-placing it. Mirrors the horizontal
+   *  direction math in updateCameraMarkerFromState/updateInteriorCamera: yaw rotates the base
+   *  direction set by the two placement clicks, and a fixed look distance turns that direction
+   *  into a concrete lookAt point (pitch is stored separately, Point has no vertical axis). */
+  function saveCameraToList() {
+    if (!cameraPlaced) return;
+    const yawRad = cameraYaw * Math.PI / 180;
+    const cos = Math.cos(yawRad);
+    const sin = Math.sin(yawRad);
+    const dirX = cameraBaseDir.x * cos - cameraBaseDir.z * sin;
+    const dirZ = cameraBaseDir.x * sin + cameraBaseDir.z * cos;
+    const lookDist = 200;
+    const position: Point = { x: cameraPosition.x, y: cameraPosition.z };
+    const lookAt: Point = { x: cameraPosition.x + dirX * lookDist, y: cameraPosition.z + dirZ * lookDist };
+    addCamera(position, lookAt, cameraPitch, cameraFOV, cameraHeight, cameraXrayWalls);
+  }
+
   /** Fade walls with their baseboards, doors and windows, and ceilings (the meshes
    *  buildWalls flags userData.xray) for the x-ray preview; room contents keep their
    *  look. Every faded material is restored exactly when x-ray is switched off. */
@@ -395,6 +423,83 @@
       cameraPreviewCanvas = null;
     } };
   }
+
+  function releaseViewedCamera() {
+    if (viewedCameraAnimId !== undefined) cancelAnimationFrame(viewedCameraAnimId);
+    viewedCameraAnimId = undefined;
+    if (viewedCameraRenderer) {
+      releaseRenderer(viewedCameraRenderer);
+      viewedCameraRenderer = null;
+    }
+  }
+
+  function attachViewedCameraCanvas(canvas: HTMLCanvasElement) {
+    viewedCameraCanvas = canvas;
+    viewedCameraDirty = true;
+    return { destroy() {
+      releaseViewedCamera();
+      viewedCameraCanvas = null;
+    } };
+  }
+
+  /** Open the picture-in-picture window showing a saved camera's view. Independent of the
+   *  placement tool's own preview: viewing a saved camera never disturbs cameraPreviewOpen,
+   *  so both panels can be open together. */
+  function openViewedCamera(id: string) {
+    viewedCameraId = id;
+    viewedCameraDirty = true;
+  }
+
+  function closeViewedCamera() {
+    releaseViewedCamera();
+    viewedCameraId = null;
+    viewedCameraObj = null;
+  }
+
+  function renderViewedCamera() {
+    if (!viewedCameraCanvas || !scene || !viewedCameraId) return;
+    const cam = currentFloor?.cameras?.find(c => c.id === viewedCameraId);
+    if (!cam) { closeViewedCamera(); return; }
+    if (!viewedCameraObj) viewedCameraObj = new THREE.PerspectiveCamera(cam.fov, 16 / 9, 1, 5000);
+    viewedCameraObj.fov = cam.fov;
+    const pose = cameraFromSaved(cam);
+    setFloorCameraPose(viewedCameraObj, activeFloorElevation, pose.position, pose.lookAt);
+    viewedCameraObj.updateProjectionMatrix();
+
+    if (!viewedCameraRenderer) {
+      viewedCameraRenderer = new THREE.WebGLRenderer({ canvas: viewedCameraCanvas, antialias: true, alpha: false });
+      viewedCameraRenderer.shadowMap.enabled = shadowsAllowed(viewedCameraRenderer);
+      viewedCameraRenderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      viewedCameraRenderer.toneMapping = THREE.ACESFilmicToneMapping;
+      viewedCameraRenderer.toneMappingExposure = 1.0;
+      viewedCameraRenderer.setSize(384, 216);
+      viewedCameraRenderer.setPixelRatio(1);
+    }
+    // Hide this camera's own marker while rendering its view, same as the live preview hides
+    // cameraHelper; other saved cameras' markers stay visible, same as other furniture would.
+    const ownMarker = savedCameraMarkers.get(viewedCameraId);
+    const ownMarkerWasVisible = ownMarker?.visible ?? true;
+    if (ownMarker) ownMarker.visible = false;
+    try {
+      withInteriorScene(() => viewedCameraRenderer!.render(scene, viewedCameraObj!), cam.xray ?? false);
+    } finally {
+      if (ownMarker) ownMarker.visible = ownMarkerWasVisible;
+    }
+    viewedCameraDirty = false;
+  }
+
+  $effect(() => {
+    if (viewedCameraDirty && viewedCameraCanvas && viewedCameraId) {
+      viewedCameraAnimId = requestAnimationFrame(() => {
+        viewedCameraAnimId = undefined;
+        renderViewedCamera();
+      });
+      return () => {
+        if (viewedCameraAnimId !== undefined) cancelAnimationFrame(viewedCameraAnimId);
+        viewedCameraAnimId = undefined;
+      };
+    }
+  });
 
   function closeCamera() {
     cancelAIRender();
@@ -949,6 +1054,10 @@
     // Columns
     buildColumns(floor, wallGroup);
 
+    // Saved interior cameras
+    savedCameraMarkers.clear();
+    for (const [id, marker] of buildSavedCameras(floor, wallGroup)) savedCameraMarkers.set(id, marker);
+
     applyWallTransparency();
   }
 
@@ -1036,6 +1145,7 @@
       updateCameraMarkerFromState();
       cameraPreviewDirty = true;
     }
+    if (viewedCameraId) viewedCameraDirty = true;
     markSceneDirty();
     renderedSignature = signature;
   }
@@ -1382,6 +1492,23 @@
       </svg>
     </button>
 
+    <!-- Saved Cameras List Button -->
+    <button
+      onclick={() => { cameraListOpen = !cameraListOpen; }}
+      class="p-2 rounded-lg transition-colors {cameraListOpen ? 'bg-blue-600 text-white ring-2 ring-blue-300' : 'bg-black/70 text-white hover:bg-black/80'}"
+      title={$t('viewerNav.cameraListHelp')}
+      aria-label={$t('viewerNav.cameraList')}
+    >
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <line x1="8" y1="6" x2="21" y2="6"/>
+        <line x1="8" y1="12" x2="21" y2="12"/>
+        <line x1="8" y1="18" x2="21" y2="18"/>
+        <line x1="3" y1="6" x2="3.01" y2="6"/>
+        <line x1="3" y1="12" x2="3.01" y2="12"/>
+        <line x1="3" y1="18" x2="3.01" y2="18"/>
+      </svg>
+    </button>
+
     <!-- 3D Screenshot Button -->
     <button
       onclick={takeScreenshot}
@@ -1500,6 +1627,12 @@
             {$t('viewerCamera.reposition')}
           </button>
         </div>
+        <button
+          class="w-full px-3 py-1.5 bg-gray-800 text-blue-300 text-sm font-medium rounded-lg hover:bg-gray-700 transition-colors"
+          onclick={saveCameraToList}
+        >
+          {$t('viewerCamera.save')}
+        </button>
       </div>
 
       <!-- AI Render Section -->
@@ -1607,6 +1740,52 @@
         </div>
       {/if}
     </div>
+  {/if}
+
+  <!-- Saved Cameras List Panel -->
+  {#if cameraListOpen}
+    <div class="absolute bottom-4 left-4 z-[60] bg-gray-900/95 rounded-xl shadow-2xl backdrop-blur-sm overflow-y-auto max-w-[calc(100vw-2rem)]" style="width: 260px; max-height: calc(100vh - 8rem);">
+      <div class="flex items-center justify-between px-3 py-2 border-b border-gray-700">
+        <span class="text-white text-sm font-medium">{$t('viewerCameraList.title')}</span>
+        <button class="text-gray-400 hover:text-white text-lg leading-none" onclick={() => { cameraListOpen = false; }} aria-label={$t('viewerCameraList.close')}>✕</button>
+      </div>
+      {#if !currentFloor?.cameras?.length}
+        <div class="px-3 py-3 text-xs text-gray-400">{$t('viewerCameraList.empty')}</div>
+      {:else}
+        <ul class="divide-y divide-gray-800">
+          {#each currentFloor.cameras as cam (cam.id)}
+            <li class="flex items-center justify-between gap-2 px-3 py-2">
+              <button
+                class="flex-1 text-left text-sm truncate {viewedCameraId === cam.id ? 'text-blue-400' : 'text-gray-200 hover:text-white'}"
+                onclick={() => openViewedCamera(cam.id)}
+                title={$t('viewerCameraList.view')}
+              >
+                📷 {cam.name}
+              </button>
+              <button
+                class="text-gray-500 hover:text-red-400 text-sm leading-none px-1"
+                onclick={() => { removeCamera(cam.id); if (viewedCameraId === cam.id) closeViewedCamera(); }}
+                aria-label={$t('viewerCameraList.delete')}
+              >✕</button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </div>
+  {/if}
+
+  <!-- Viewed Camera Window (picture-in-picture, independent of the placement tool's own preview) -->
+  {#if viewedCameraId}
+    {@const viewedCam = currentFloor?.cameras?.find(c => c.id === viewedCameraId)}
+    {#if viewedCam}
+      <div class="absolute top-16 right-4 z-[60] bg-gray-900/95 rounded-xl shadow-2xl backdrop-blur-sm overflow-hidden" style="width: 320px;">
+        <div class="flex items-center justify-between px-3 py-2 border-b border-gray-700">
+          <span class="text-white text-sm font-medium truncate">{$t('viewerCameraView.title', { name: viewedCam.name })}</span>
+          <button class="text-gray-400 hover:text-white text-lg leading-none" onclick={closeViewedCamera} aria-label={$t('viewerCameraView.close')}>✕</button>
+        </div>
+        <canvas use:attachViewedCameraCanvas aria-label={$t('viewerCameraView.title', { name: viewedCam.name })} width="384" height="216" class="w-full"></canvas>
+      </div>
+    {/if}
   {/if}
 
   {#if walkthroughMode}

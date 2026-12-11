@@ -1,7 +1,8 @@
 // Columns, the stairwell under an open room, and the other floors of a stacked view. Moved out of
 // ThreeViewer.svelte unchanged; the scene group and the project's floors are parameters.
 import * as THREE from 'three';
-import type { Floor } from '$lib/models/types';
+import type { Floor, InteriorCamera } from '$lib/models/types';
+import { buildCameraMarker } from './interiorCameraMarker';
 import { getWallStartHeight, getWallEndHeight } from '$lib/models/types';
 import { createRoomSlabGeometry } from '$lib/utils/roomSlabGeometry';
 import { roomHoles } from '$lib/utils/roomNesting';
@@ -30,6 +31,43 @@ export function buildColumns(floor: Floor, wallGroup: THREE.Group) {
     mesh.userData.pick = { kind: 'column', id: col.id } satisfies PickTag;
     wallGroup.add(mesh);
   }
+}
+
+/** The active floor's saved interior cameras, selectable like columns. Each marker is returned
+ *  so the caller can look one up by id later (to view from it or to drag it), without a scene
+ *  traversal: buildWalls clears and rebuilds wallGroup on every change, so this map is rebuilt
+ *  alongside it. */
+export function buildSavedCameras(floor: Floor, wallGroup: THREE.Group): Map<string, THREE.Group> {
+  const markers = new Map<string, THREE.Group>();
+  if (!floor.cameras) return markers;
+  for (const cam of floor.cameras) {
+    const pos = new THREE.Vector3(cam.position.x, 0, cam.position.y);
+    const lookAt = new THREE.Vector3(cam.lookAt.x, 0, cam.lookAt.y);
+    const marker = buildCameraMarker(pos, lookAt, cam.height, cam.fov);
+    marker.userData.pick = { kind: 'camera', id: cam.id } satisfies PickTag;
+    // buildCameraMarker's parts (body, lens, direction line, FOV lines, target dot) are added
+    // unpicked by default; tag each so a click anywhere on the marker selects the camera object.
+    marker.traverse(child => { child.userData.pick = marker.userData.pick; });
+    wallGroup.add(marker);
+    markers.set(cam.id, marker);
+  }
+  return markers;
+}
+
+/** A saved camera's floor-plan pose (position, horizontal facing and pitch) as the position/lookAt
+ *  pair setFloorCameraPose expects. lookAt's height applies the saved pitch the same way
+ *  updateInteriorCamera does, over the same fixed look distance, so a tilted saved camera is
+ *  restored at the same tilt rather than flattened back to eye level. */
+export function cameraFromSaved(cam: InteriorCamera): { position: THREE.Vector3; lookAt: THREE.Vector3; fov: number } {
+  const dx = cam.lookAt.x - cam.position.x;
+  const dz = cam.lookAt.y - cam.position.y;
+  const lookDist = Math.hypot(dx, dz) || 1;
+  const pitchRad = cam.pitch * Math.PI / 180;
+  return {
+    position: new THREE.Vector3(cam.position.x, cam.height, cam.position.y),
+    lookAt: new THREE.Vector3(cam.lookAt.x, cam.height + Math.tan(pitchRad) * lookDist, cam.lookAt.y),
+    fov: cam.fov,
+  };
 }
 
 /** The floor of the well below an "Open to floor below" room, its sides, and the stairs that stand in it.

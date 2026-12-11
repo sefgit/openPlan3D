@@ -168,11 +168,12 @@ export interface Column {
 export interface InteriorCamera {
   id: string;
   name: string;
-  position: Point;
-  lookAt: Point;
-  fov: number;      // degrees
-  height: number;   // cm above floor
-  xray?: boolean;   // walls hidden when viewing from this camera; default false
+  position: Point;  // floor-local plan point the camera stands at
+  lookAt: Point;     // floor-local plan point the camera faces horizontally (same height as position)
+  pitch: number;     // degrees, negative looks down, positive looks up — Point has no vertical axis
+  fov: number;       // degrees
+  height: number;    // cm above floor
+  xray?: boolean;    // walls hidden when viewing from this camera; default false
 }
 
 export interface Measurement {

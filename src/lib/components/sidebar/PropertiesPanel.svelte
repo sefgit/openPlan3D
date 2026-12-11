@@ -20,7 +20,7 @@
   import type { DetailTarget } from '$lib/models/types';
   import { catalogAssetUrl } from '$lib/utils/catalogAssetUrl';
 
-  import { currentProject, activeFloor, selectedElementId, selectedRoomId, updateWall, resizeWallLength, resizeRoomWalls, reverseWall, updateDoor, updateWindow, updateRoom, updateFurniture, detectedRoomsStore, updateStair, updateColumn, updateBackgroundImage, setBackgroundImage, calibrationMode, calibrationPoints, doorJoinMode, updateTextAnnotation, toggleFurnitureLock, updateEntourageItem, removeElement, elevationWallId, setWallsLocked, setOuterWallsLocked } from '$lib/stores/project';
+  import { currentProject, activeFloor, selectedElementId, selectedRoomId, updateWall, resizeWallLength, resizeRoomWalls, reverseWall, updateDoor, updateWindow, updateRoom, updateFurniture, detectedRoomsStore, updateStair, updateColumn, updateCamera, updateBackgroundImage, setBackgroundImage, calibrationMode, calibrationPoints, doorJoinMode, updateTextAnnotation, toggleFurnitureLock, updateEntourageItem, removeElement, elevationWallId, setWallsLocked, setOuterWallsLocked } from '$lib/stores/project';
   import { loadImageSize, backgroundAnchorPoint, positionForAnchor, type BackgroundAnchor, type ImageSize } from '$lib/utils/backgroundImageFit';
   import { selectedTool } from '$lib/stores/project';
   import { wallLength as calcWallLength, MIN_WALL_LENGTH, type WallEndpoint } from '$lib/utils/wallEditing';
@@ -34,7 +34,7 @@
   import { MAX_FURNITURE_ELEVATION, furnitureElevation } from '$lib/utils/furnitureElevation';
   import { typedFurnitureElevation } from '$lib/utils/furnitureStacking';
   import { projectSettings, formatLength, formatArea, parseLengthInput } from '$lib/stores/settings';
-    import type { Floor, Wall, Door, Window as Win, Room, FurnitureItem, Stair, Column, RoomCategory, TextAnnotation } from '$lib/models/types';
+    import type { Floor, Wall, Door, Window as Win, Room, FurnitureItem, Stair, Column, InteriorCamera, RoomCategory, TextAnnotation } from '$lib/models/types';
   import { getWallStartHeight, getWallEndHeight } from '$lib/models/types';
   import { propertiesInUse } from '$lib/stores/panelState';
   import { viewOnly } from '$lib/stores/viewOnly';
@@ -72,6 +72,7 @@
   let selectedFurniture = $derived(floor?.furniture?.find(f => f.id === selId) ?? null);
   let selectedStair = $derived(floor?.stairs?.find(s => s.id === selId) ?? null);
   let selectedColumn = $derived(floor?.columns?.find(c => c.id === selId) ?? null);
+  let selectedCamera = $derived(floor?.cameras?.find(c => c.id === selId) ?? null);
   let selectedTextAnnotation = $derived(floor?.textAnnotations?.find(t => t.id === selId) ?? null);
   let selectedEntourage = $derived(floor?.entourage?.find(en => en.id === selId) ?? null);
   let hasBgImage = $derived(!!floor?.backgroundImage);
@@ -212,6 +213,12 @@
   }
   function onColumnHeight(e: Event) {
     if (selectedColumn) dimensionInput(e, selectedColumn.height, value => updateColumn(selectedColumn!.id, { height: value }));
+  }
+  function onCameraFov(e: Event) {
+    if (selectedCamera) scalarInput(e, selectedCamera.fov, value => updateCamera(selectedCamera!.id, { fov: value }));
+  }
+  function onCameraHeight(e: Event) {
+    if (selectedCamera) dimensionInput(e, selectedCamera.height, value => updateCamera(selectedCamera!.id, { height: value }));
   }
   function onWallThickness(e: Event) {
     if (selectedWall) dimensionInput(e, selectedWall.thickness, value => updateWall(selectedWall!.id, { thickness: value }));
@@ -1173,6 +1180,35 @@
           <input type="number" value={selectedColumn.rotation} oninput={(e) => scalarInput(e, selectedColumn!.rotation, value => updateColumn(selectedColumn!.id, { rotation: value }))} onblur={(e) => scalarInput(e, selectedColumn!.rotation, value => updateColumn(selectedColumn!.id, { rotation: value }))} step="any" class="w-full px-2 py-1 border border-gray-200 rounded text-sm" />
         </label>
       {/if}
+    </div>
+  {:else if selectedCamera}
+    <h3 class="text-sm font-semibold text-gray-700 mb-3 flex items-center gap-2">
+      <span class="w-6 h-6 bg-gray-200 rounded flex items-center justify-center text-xs">📷</span>
+      {$t('cameraProperties.heading')}
+    </h3>
+    <div class="space-y-3">
+      <label class="block">
+        <span class="text-xs text-gray-500">{$t('cameraProperties.name')}</span>
+        <input type="text" value={selectedCamera.name} onblur={(e) => updateCamera(selectedCamera!.id, { name: (e.target as HTMLInputElement).value || selectedCamera!.name })} class="w-full px-2 py-1 border border-gray-200 rounded text-sm" />
+      </label>
+      <label class="block">
+        <span class="text-xs text-gray-500">{$t('viewerCamera.fov')}</span>
+        <input type="number" value={selectedCamera.fov} min="50" max="120" step="any" oninput={onCameraFov} onblur={onCameraFov} class="w-full px-2 py-1 border border-gray-200 rounded text-sm" />
+      </label>
+      <label class="block">
+        <span class="text-xs text-gray-500">{$t('viewerCamera.height')} ({unitLabel()})</span>
+        <input type="number" value={displayValue(selectedCamera.height)} min={settings.units === 'imperial' ? 80 / 2.54 : 80} max={settings.units === 'imperial' ? 220 / 2.54 : 220} step="any" oninput={onCameraHeight} onblur={onCameraHeight} class="w-full px-2 py-1 border border-gray-200 rounded text-sm" />
+      </label>
+      <label class="flex items-center gap-2 cursor-pointer select-none">
+        <input type="checkbox" checked={selectedCamera.xray ?? false} onchange={(e) => updateCamera(selectedCamera!.id, { xray: (e.target as HTMLInputElement).checked })} />
+        <span class="text-xs text-gray-500">{$t('viewerCamera.xray')}</span>
+      </label>
+      <button
+        class="w-full px-3 py-1.5 bg-red-50 text-red-600 text-sm rounded-lg hover:bg-red-100 transition-colors"
+        onclick={() => { removeElement(selectedCamera!.id); }}
+      >
+        {$t('viewerCameraList.delete')}
+      </button>
     </div>
   {:else if selectedTextAnnotation}
     <div class="space-y-3">

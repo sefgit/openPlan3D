@@ -1,5 +1,5 @@
-import type { Column, Floor, FurnitureItem, Point, Stair } from '$lib/models/types';
-import { moveColumn, moveStair, transformFurnitureDuringDrag, updateFurniture, updateStair } from '$lib/stores/project';
+import type { Column, Floor, FurnitureItem, InteriorCamera, Point, Stair } from '$lib/models/types';
+import { moveColumn, moveCamera, moveStair, transformFurnitureDuringDrag, updateFurniture, updateStair } from '$lib/stores/project';
 import { furnitureElevation } from './furnitureElevation';
 import { settleStacks, typedFurnitureElevation } from './furnitureStacking';
 import type { PickTag } from './viewerPicking';
@@ -8,7 +8,8 @@ import type { PickTag } from './viewerPicking';
 export type Movable =
   | { kind: 'furniture'; item: FurnitureItem }
   | { kind: 'stair'; item: Stair }
-  | { kind: 'column'; item: Column };
+  | { kind: 'column'; item: Column }
+  | { kind: 'camera'; item: InteriorCamera };
 export type GizmoHandle = 'move' | 'rotate' | 'raise';
 
 /** Where a drag has taken an element. `elevation` is the effective height above the floor (furniture only). */
@@ -23,10 +24,13 @@ export function movableElement(floor: Floor, tag: PickTag | null): Movable | nul
   }
   if (tag.kind === 'stair') { const item = floor.stairs?.find(entry => entry.id === tag.id); return item ? { kind: 'stair', item } : null; }
   if (tag.kind === 'column') { const item = floor.columns?.find(entry => entry.id === tag.id); return item ? { kind: 'column', item } : null; }
+  if (tag.kind === 'camera') { const item = floor.cameras?.find(entry => entry.id === tag.id); return item ? { kind: 'camera', item } : null; }
   return null;
 }
 
-/** Only furniture has a height above the floor to change, and the 3D view draws columns unrotated. */
+/** Only furniture has a height above the floor to change, and the 3D view draws columns and
+ *  cameras unrotated (a camera's facing comes from its lookAt point, set via the camera tool's
+ *  own aim step and the properties panel, not a drag handle). */
 export function gizmoHandles(target: Movable | null): GizmoHandle[] {
   return !target ? [] : target.kind === 'furniture' ? ['move', 'rotate', 'raise'] : target.kind === 'stair' ? ['move', 'rotate'] : ['move'];
 }
@@ -35,7 +39,7 @@ export function gizmoHandles(target: Movable | null): GizmoHandle[] {
 export function gizmoStart(target: Movable): GizmoResult {
   return {
     position: { ...target.item.position },
-    rotation: target.kind === 'column' ? 0 : target.item.rotation,
+    rotation: target.kind === 'column' || target.kind === 'camera' ? 0 : target.item.rotation,
     elevation: target.kind === 'furniture' ? furnitureElevation(target.item) : 0,
   };
 }
@@ -79,6 +83,8 @@ export function writeGizmoDrag(floor: Floor, target: Movable, handle: GizmoHandl
     if (target.kind === 'stair') updateStair(id, { rotation: result.rotation });
     return 'Rotated selection';
   }
-  if (target.kind === 'stair') moveStair(id, result.position); else moveColumn(id, result.position);
+  if (target.kind === 'stair') moveStair(id, result.position);
+  else if (target.kind === 'camera') moveCamera(id, result.position);
+  else moveColumn(id, result.position);
   return 'Moved plan geometry';
 }
