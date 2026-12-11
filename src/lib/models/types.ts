@@ -163,6 +163,18 @@ export interface Column {
   color: string;
 }
 
+/** A saved interior camera: a placeable object, like Column, that can be viewed later from the
+ *  camera list without re-placing it. position/lookAt are floor-local plan points (y ignored). */
+export interface InteriorCamera {
+  id: string;
+  name: string;
+  position: Point;
+  lookAt: Point;
+  fov: number;      // degrees
+  height: number;   // cm above floor
+  xray?: boolean;   // walls hidden when viewing from this camera; default false
+}
+
 export interface Measurement {
   id: string;
   x1: number;
@@ -247,6 +259,7 @@ export interface Floor {
   textAnnotations: TextAnnotation[];
   groups: ElementGroup[];
   entourage?: EntourageItem[];
+  cameras?: InteriorCamera[];
 }
 
 export interface CustomModelDef {

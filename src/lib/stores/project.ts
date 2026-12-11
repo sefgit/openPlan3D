@@ -8,7 +8,7 @@ import { settleStacks } from '$lib/utils/furnitureStacking';
 import { writable, derived, get, type Writable } from 'svelte/store';
 import { embedUi } from '$lib/embed/session';
 import { armingStore } from '$lib/utils/armingStore';
-import type { Project, Floor, Wall, Door, Window as Win, FurnitureItem, Point, Stair, Column, BackgroundImage, ElementGroup, EntourageItem, InterchangeState, NorthSetting } from '$lib/models/types';
+import type { Project, Floor, Wall, Door, Window as Win, FurnitureItem, Point, Stair, Column, InteriorCamera, BackgroundImage, ElementGroup, EntourageItem, InterchangeState, NorthSetting } from '$lib/models/types';
 import { normalizeNorthAngle } from '$lib/utils/northArrow';
 import { planWallResize, finitePoint, validPositiveDimension, validOpeningPosition, type WallEndpoint } from '$lib/utils/wallEditing';
 import { getOuterWalls } from '$lib/utils/outerWalls';
@@ -738,6 +738,32 @@ export function removeColumn(id: string) {
   });
 }
 
+// Interior camera functions
+export function addCamera(position: Point, lookAt: Point, fov: number, height: number, xray = false, name?: string): string {
+  const id = uid();
+  mutate((f) => {
+    if (!f.cameras) f.cameras = [];
+    const cameraName = name ?? `Camera ${f.cameras.length + 1}`;
+    f.cameras.push({ id, name: cameraName, position, lookAt, fov, height, xray });
+  }, 'Added interior camera');
+  return id;
+}
+
+export function updateCamera(id: string, updates: Partial<InteriorCamera>) {
+  mutate((f) => {
+    if (!f.cameras) return;
+    const c = f.cameras.find((c) => c.id === id);
+    if (c) Object.assign(c, updates);
+  }, undefined, coalesceKeyFor('camera', id, updates));
+}
+
+export function removeCamera(id: string) {
+  mutate((f) => {
+    if (!f.cameras) return;
+    f.cameras = f.cameras.filter((c) => c.id !== id);
+  });
+}
+
 export function moveColumn(id: string, position: Point) {
   if (refusedInLook()) return;
   const p = get(currentProject);
@@ -866,6 +892,7 @@ export function removeElement(id: string) {
     f.furniture = f.furniture.filter((fi) => fi.id !== id);
     if (f.stairs) f.stairs = f.stairs.filter((s) => s.id !== id);
     if (f.columns) f.columns = f.columns.filter((c) => c.id !== id);
+    if (f.cameras) f.cameras = f.cameras.filter((c) => c.id !== id);
     if (f.textAnnotations) f.textAnnotations = f.textAnnotations.filter((t) => t.id !== id);
     if (f.measurements) f.measurements = f.measurements.filter(item => item.id !== id);
     if (f.annotations) f.annotations = f.annotations.filter(item => item.id !== id);
